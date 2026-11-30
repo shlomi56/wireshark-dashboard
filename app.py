@@ -21,6 +21,7 @@ from typing import Dict, List, Optional
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+import streamlit.components.v1 as components
 
 from core import ai_chat
 from core.capture_io import TSHARK_HELP, save_upload_to_temp
@@ -59,6 +60,59 @@ def stretch_kwargs(widget) -> dict:
     if "width" in params:
         return {"width": "stretch"}
     return {}
+
+
+def install_dataframe_scroll_fix() -> None:
+    """Dismiss Glide Data Grid's floating cell overlay when the user scrolls.
+
+    Streamlit's ``st.dataframe`` renders a double-clicked cell inside a
+    ``position: fixed`` portal overlay (``.gdg-clip-region``) that does not
+    reposition or close on scroll. Installing capture-phase ``scroll`` and
+    ``wheel`` listeners on the parent document dismisses the overlay as soon as
+    the user scrolls outside it.
+    """
+    components.html(
+        """
+        <script>
+        (function () {
+            const parentWin = window.parent;
+            const parentDoc = parentWin.document;
+            if (parentWin.__gdgOverlayScrollFixInstalled) return;
+            parentWin.__gdgOverlayScrollFixInstalled = true;
+
+            const dismissOverlay = (event) => {
+                const clipRegion = parentDoc.querySelector(".gdg-clip-region");
+                if (!clipRegion) return;
+                // Keep the overlay open if the user is scrolling inside the cell text itself.
+                if (event && event.target && clipRegion.contains(event.target)) return;
+
+                // Trigger Glide Data Grid's own Escape handler to unmount the overlay cleanly.
+                clipRegion.dispatchEvent(
+                    new parentWin.KeyboardEvent("keydown", {
+                        key: "Escape",
+                        code: "Escape",
+                        keyCode: 27,
+                        bubbles: true,
+                        cancelable: true,
+                    })
+                );
+                // Fallback: trigger ClickOutsideContainer's capture-phase pointerdown handler.
+                parentDoc.body.dispatchEvent(
+                    new parentWin.PointerEvent("pointerdown", {
+                        bubbles: true,
+                        cancelable: true,
+                    })
+                );
+            };
+
+            parentDoc.addEventListener("scroll", dismissOverlay, { capture: true, passive: true });
+            parentWin.addEventListener("scroll", dismissOverlay, { capture: true, passive: true });
+            parentDoc.addEventListener("wheel", dismissOverlay, { capture: true, passive: true });
+        })();
+        </script>
+        """,
+        height=0,
+    )
 
 
 @st.cache_data(show_spinner=False)
@@ -334,11 +388,11 @@ def render_bonus(df: pd.DataFrame) -> None:
 
 
 def render_chat(overview: dict, transactions: List[dict], file_key: str, model: str, include_bodies: bool) -> None:
-    """Show the AI chat (Q30-34) grounded in the parsed HTTP data.
+    """Show the AI chat (Q30-34) grounded in the parsed capture and HTTP data.
 
     Args:
         overview: Capture overview dict.
-        transactions: All matched transactions.
+        transactions: All matched transactions (may be empty).
         file_key: Hash of the uploaded file; the chat resets when it changes.
         model: Gemini model name from the sidebar.
         include_bodies: Whether request bodies may be sent to the LLM.
@@ -348,8 +402,10 @@ def render_chat(overview: dict, transactions: List[dict], file_key: str, model: 
         st.error("No API key found. Copy `.env.example` to `.env`, set `GEMINI_API_KEY` (free at aistudio.google.com/apikey), then restart the app.")
         return
     if not transactions:
-        st.info("There are no HTTP transactions to ask about in this capture.")
-        return
+        st.info(
+            "No plain-text HTTP transactions were found in this capture. "
+            "You can still ask about the capture overview (packet counts, duration, protocols, and IP addresses)."
+        )
 
     # Build the system prompt: structured data is injected here, NOT the PCAP.
     context_json = ai_chat.build_llm_context(overview, transactions, include_bodies=include_bodies)
@@ -362,16 +418,25 @@ def render_chat(overview: dict, transactions: List[dict], file_key: str, model: 
 
     with st.expander("Show the system prompt sent to the model (for your documentation, Q34)"):
         st.code(system_prompt, language="text")
-    st.caption(
-        "Example questions: Which request failed? How many requests went to each host? "
-        "What was the slowest response and in which frames?"
-    )
+
+    if transactions:
+        st.caption(
+            "Example questions: Which request failed? How many requests went to each host? "
+            "What was the slowest response and in which frames?"
+        )
+        chat_placeholder = "Ask about the capture or HTTP traffic..."
+    else:
+        st.caption(
+            "Example questions: What protocols make up most of this capture? "
+            "Which IP addresses exchanged the most packets? How long did the capture last?"
+        )
+        chat_placeholder = "Ask about the capture overview (packets, protocols, IPs, timing)..."
 
     for msg in st.session_state["messages"]:
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
 
-    question = st.chat_input("Ask about the HTTP traffic in this capture...")
+    question = st.chat_input(chat_placeholder)
     if question:
         st.session_state["messages"].append({"role": "user", "content": question})
         with st.chat_message("user"):
@@ -440,6 +505,8 @@ def main() -> None:
         render_chat(overview, transactions, file_key, model, include_bodies)
     with tab_bonus:
         render_bonus(df)
+
+    install_dataframe_scroll_fix()
 
 
 main()
