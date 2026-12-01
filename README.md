@@ -136,11 +136,11 @@ cp .env.example .env        # Windows: copy .env.example .env
 
 ```env
 GEMINI_API_KEY=your-google-gemini-api-key-here
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.8-flash
 ```
 
 - `.env` is listed in `.gitignore`. Never commit it or put the key in source code.
-- `GEMINI_MODEL` is optional; the default is `gemini-2.5-flash`. You can also change the
+- `GEMINI_MODEL` is optional; the default is `gemini-3.8-flash`. You can also change the
   model in the sidebar.
 - Without a key, everything except the AI tabs still works. The AI tabs show setup
   instructions instead of an answer.
