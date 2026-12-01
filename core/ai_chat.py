@@ -193,6 +193,91 @@ DATA (JSON):
 """
 
 
+# ---------------------------------------------------------------------------
+# Dashboard V2: flow & feature Q&A
+# ---------------------------------------------------------------------------
+DEFAULT_MAX_FLOWS = 60
+
+
+def build_v2_context(selected: dict, all_flows: List[dict], max_flows: int = DEFAULT_MAX_FLOWS) -> str:
+    """Serialise the selected V2 flow, its feature vector and a flow index.
+
+    Args:
+        selected: ``{"summary": ..., "features": ...}`` for the flow the user picked
+            (from :func:`core.flow_features.analyze_flows`).
+        all_flows: Every flow of the capture in the same format (only a short
+            summary of each is included, so the model can compare flows).
+        max_flows: Cap on the number of flows listed in the index.
+
+    Returns:
+        A compact JSON document for the V2 system prompt.
+    """
+    summary = dict(selected["summary"])
+    summary["start_time_utc"] = format_ts(summary.pop("start_ts"))
+    summary["end_time_utc"] = format_ts(summary.pop("end_ts"))
+    index = []
+    for flow in all_flows[:max_flows]:
+        s, f = flow["summary"], flow["features"]
+        index.append(
+            {
+                "flow_id": s["flow_id"],
+                "protocol": s["protocol"],
+                "client": f'{s["client_ip"]}:{s["client_port"]}',
+                "server": f'{s["server_ip"]}:{s["server_port"]}',
+                "packets": s["packet_count"],
+                "duration_ms": f["totals"]["duration_ms"],
+                "app_requests": f["app"]["app_request_count"],
+                "cache_hit_ratio": f["app"]["cache_hit_ratio"],
+                "app_errors": f["app"]["app_error_count"],
+                "tcp_rst": f["custom"]["tcp_rst_count"],
+            }
+        )
+    context = {
+        "selected_flow": summary,
+        "selected_flow_features": selected["features"],
+        "feature_conventions": {
+            "sequence_length": 30,
+            "direction": "+1 = Client->Server, -1 = Server->Client, 0 = padding slot",
+            "sizes": "frame.len in bytes; 0 in padding slots",
+            "iat_ms": "gap to previous packet of the same flow in ms; 0.0 for packet 1 and padding",
+            "padding": "if n_real_packets < 30, slots after n_real_packets are zero padding",
+        },
+        "flows_in_capture": len(all_flows),
+        "flow_index_truncated": len(all_flows) > max_flows,
+        "flow_index": index,
+    }
+    return json.dumps(context, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def build_v2_system_prompt(context_json: str) -> str:
+    """System prompt for questions about one flow and its extracted features."""
+    return f"""You are a network-traffic analysis assistant helping a student interpret flow
+features extracted from a packet capture for machine-learning traffic classification.
+
+You do NOT have the PCAP file. You only have the JSON below, extracted with PyShark/tshark:
+the selected flow (5-tuple, client/server roles and the rule used to decide them), its
+30-packet feature sequences (sizes, directions, inter-arrival times), flow-level totals,
+custom engineered features and, when the payload was plaintext EX2 NDJSON, application-layer
+features (request count, cache hit ratio, served_by split, repeated requests, errors).
+A short index of all other flows in the capture is included for comparisons.
+
+RULES
+1. Answer ONLY from the DATA block. If something is not in the data, say exactly:
+   "This is not visible in the extracted flow data." Never invent values.
+2. Quote the exact feature names and values you rely on (e.g. iat_std_ms = 5213.3), and
+   cite frame numbers from selected_flow_features.sequence.frames when talking about
+   specific packets, so the user can verify them in Wireshark with frame.number == <n>.
+3. Respect the padding convention: slots beyond n_real_packets are padding, not packets.
+4. When asked to interpret features (interactive vs automated, cached vs uncached, healthy
+   vs degraded upstream), explain which features support the conclusion and how strongly.
+5. If application features are "N/A", explain that the payload is encrypted, binary or absent.
+6. Be concise. Answer in the same language as the user's question.
+
+DATA (JSON):
+{context_json}
+"""
+
+
 def ask_llm(
     client: OpenAI,
     model: str,

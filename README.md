@@ -66,6 +66,30 @@ into the sidebar field "tshark path".
 | 30-34 | Chat grounded in extracted data (no PCAP sent) | `core/ai_chat.py`, `render_chat` |
 | Bonus | Error filters, response-time scatter plot | `apply_quick_filter`, `render_bonus` |
 
+## Dashboard V2: Flow & Feature Analysis
+
+Pick **"V2: Flow & Feature Analysis"** under *Dashboard mode* in the sidebar. V1 (the
+four original tabs) is unchanged and is still the default mode. V2 works on any
+`.pcap`/`.pcapng`, including the EX2 captures in `captures/`
+(`scenario1_server_only.pcapng`, `cenario2_server_proxy.pcapng`, `scenario3_server_down.pcapng`).
+
+| Task | Feature | Code |
+|---|---|---|
+| 11 | Bidirectional 5-tuple flows, client/server detection, flow selector, summary card | `core/flow_features.py` (`build_flows`, `identify_roles`), `render_flow_summary` |
+| 12 | First-30-packet sizes / directions / IATs (zero-padded), per-direction packets and bytes, duration | `extract_flow_features`, `render_basic_features` |
+| 13 | Direction changes, burst length, byte asymmetry, IAT and turnaround statistics, TCP RST; EX2 NDJSON request count, cache hit ratio, proxy/server split, repeated requests, errors | `extract_flow_features`, `application_features`, `render_custom_features` |
+| AI | Gemini Q&A about the selected flow and its feature vector | `ai_chat.build_v2_context`, `render_v2_chat` |
+| Export | Every flow's feature vector as CSV/JSON (one row per flow) | `flatten_features`, `render_all_flows` |
+
+Conventions: packet size = `frame.len` (matches Wireshark *Statistics > Conversations*);
+direction `+1` = Client->Server, `-1` = Server->Client, `0` = padding; IAT in ms, `0.0` for
+the first packet and padding. Flows with fewer than 30 packets are zero-padded to 30 and
+`n_real_packets` records the real count.
+
+Client/server rule (first match wins): SYN sender = client; SYN-ACK sender = server;
+known service port (5554/5555, 80, 443, ...) = server; lower port = server; equal ports =
+first sender is client.
+
 ## Notes for the write-up
 
 * Only HTTP over port 80 (plain text) is visible. HTTPS/TLS and QUIC are encrypted.
